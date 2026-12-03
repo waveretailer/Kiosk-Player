@@ -1,25 +1,4 @@
 yaml
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.9"
-
-Leave everything from Restore signing key down as it is, then commit.
-
-If you've already made this change and still see the error, you're probably looking at the old run (#1). Go back to Actions and open the newest run at the top (#2), which should go straight from setup-java to setup-gradle.
-
-Give me the full code again
-
-Here's the full workflow file with the fix in it. In the repo, open .github/workflows/build-apk.yml, click the pencil icon, select everything, delete it, paste this in and commit:
-
-yaml
 name: Build WaveRetailer Player APK
 
 on:
