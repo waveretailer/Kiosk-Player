@@ -45,7 +45,9 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/*.apk "out/WaveRetailer-Player-1.0.${{ github.run_number }}.apk"
+          cp app/build/outputs/apk/release/*.apk "out/WaveRetailer-Kiosk-Player-1.0.${{ github.run_number }}.apk"
+          # Fixed name so https://github.com/waveretailer/Kiosk-Player/releases/latest/download/WaveRetailer-Kiosk-Player.apk is always the newest build
+          cp app/build/outputs/apk/release/*.apk "out/WaveRetailer-Kiosk-Player.apk"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -56,5 +58,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: player-v1.0.${{ github.run_number }}
-          name: WaveRetailer Player 1.0.${{ github.run_number }}
+          name: WaveRetailer Kiosk Player 1.0.${{ github.run_number }}
           files: out/*.apk
