@@ -103,6 +103,9 @@ public class MainActivity extends Activity {
     private long firstAdminTapAt = 0;
     private boolean adminDialogOpen = false;
     private PermissionRequest pendingPermissionRequest;
+    // Direct USB camera reader, for screens whose Android hides USB cameras from the web page
+    private UsbCamera usbCamera;
+    private String pendingUsbCameraId;
     private ConnectivityManager.NetworkCallback networkCallback;
 
     // Screen power state (changed on the main thread only)
@@ -168,6 +171,8 @@ public class MainActivity extends Activity {
         current = new WeakReference<>(this);
         PowerSchedule.armNext(this);
         handler.post(powerTick);
+
+        usbCamera = new UsbCamera(this);
     }
 
     @Override
@@ -199,6 +204,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         unregisterNetworkCallback();
+        if (usbCamera != null) usbCamera.shutdown();
         if (current.get() == this) current = new WeakReference<>(null);
         if (webView != null) {
             root.removeView(webView);
@@ -500,6 +506,27 @@ public class MainActivity extends Activity {
             grantAllowed(pendingPermissionRequest);
             pendingPermissionRequest = null;
         }
+        if (requestCode == REQ_CAMERA && pendingUsbCameraId != null) {
+            String id = pendingUsbCameraId;
+            pendingUsbCameraId = null;
+            if (hasCameraPermission() && usbCamera != null) usbCamera.start(id);
+        }
+    }
+
+    private boolean hasCameraPermission() {
+        return Build.VERSION.SDK_INT < 23
+                || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Android only lets an app open a USB camera once it holds the normal camera permission. */
+    private void startUsbCamera(String id) {
+        if (usbCamera == null || id == null) return;
+        if (!hasCameraPermission()) {
+            pendingUsbCameraId = id;
+            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+            return;
+        }
+        usbCamera.start(id);
     }
 
     // ------------------------------------------------------------------ JavaScript bridge
@@ -604,6 +631,43 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getPowerSchedule() {
             return prefs.getString(PowerSchedule.PREF_SCHEDULE, "");
+        }
+
+        // ---- direct USB camera (new; the web player checks these exist first)
+
+        /** JSON list of plugged-in USB cameras: [{"id":"usb:1234:5678","label":"USB camera: ..."}]. */
+        @JavascriptInterface
+        public String getUsbCameras() {
+            return usbCamera == null ? "[]" : usbCamera.listJson();
+        }
+
+        @JavascriptInterface
+        public void startUsbCamera(final String id) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { MainActivity.this.startUsbCamera(id); }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopUsbCamera() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    pendingUsbCameraId = null;
+                    if (usbCamera != null) usbCamera.stop();
+                }
+            });
+        }
+
+        /** {"state":"live","label":"...","width":1280,"height":720}. */
+        @JavascriptInterface
+        public String getUsbCameraState() {
+            return usbCamera == null ? "{}" : usbCamera.stateJson();
+        }
+
+        /** "<seq>|<base64 jpeg>" when a frame newer than `after` exists, else "". */
+        @JavascriptInterface
+        public String getUsbCameraFrame(double after) {
+            return usbCamera == null ? "" : usbCamera.frameAfter((long) after);
         }
     }
 
