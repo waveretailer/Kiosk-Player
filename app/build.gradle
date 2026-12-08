@@ -11,7 +11,8 @@ android {
         minSdk 21
         targetSdk 34
         versionCode Integer.parseInt(System.getenv("VERSION_CODE") ?: "1")
-        versionName "1.0." + (System.getenv("VERSION_CODE") ?: "0")
+        // VERSION_NAME is only set by test builds; public releases keep "1.0.<run>"
+        versionName System.getenv("VERSION_NAME") ?: ("1.0." + (System.getenv("VERSION_CODE") ?: "0"))
     }
 
     signingConfigs {

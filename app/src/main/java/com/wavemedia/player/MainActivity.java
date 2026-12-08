@@ -52,6 +52,9 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -78,6 +81,14 @@ public class MainActivity extends Activity {
     private static final String PREF_RELOAD_MIN = "reload_minutes";
     private static final String PREF_ORIENTATION = "orientation";
 
+    // Screen power: a touch keeps the display on this long, even in scheduled off hours
+    private static final long TOUCH_WAKE_MS = 10 * 60_000L;
+    private static final long POWER_TICK_MS = 60_000L;
+    private static final long POWER_TEST_MS = 30_000L;
+
+    /** The open player, so the power alarm can reach it. */
+    private static WeakReference<MainActivity> current = new WeakReference<>(null);
+
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private SharedPreferences prefs;
@@ -94,6 +105,14 @@ public class MainActivity extends Activity {
     private PermissionRequest pendingPermissionRequest;
     private ConnectivityManager.NetworkCallback networkCallback;
 
+    // Screen power state (changed on the main thread only)
+    private View blackout;
+    private volatile boolean displayOff = false;
+    private boolean offByLockNow = false;
+    private long displayOffAt = 0;
+    private boolean overrideOn = true;
+    private long overrideUntil = 0;
+
     private final Runnable retryRunnable = new Runnable() {
         @Override public void run() { loadPlayer(); }
     };
@@ -104,6 +123,18 @@ public class MainActivity extends Activity {
             scheduleAutoReload();
         }
     };
+
+    /** Re-checks the power schedule every minute, as a backup to the alarm. */
+    private final Runnable powerTick = new Runnable() {
+        @Override public void run() {
+            applyPowerState();
+            handler.postDelayed(this, POWER_TICK_MS);
+        }
+    };
+
+    static MainActivity running() {
+        return current.get();
+    }
 
     // ------------------------------------------------------------------ lifecycle
 
@@ -133,6 +164,10 @@ public class MainActivity extends Activity {
         registerNetworkCallback();
         loadPlayer();
         scheduleAutoReload();
+
+        current = new WeakReference<>(this);
+        PowerSchedule.armNext(this);
+        handler.post(powerTick);
     }
 
     @Override
@@ -141,6 +176,10 @@ public class MainActivity extends Activity {
         hideSystemUi();
         if (webView != null) webView.onResume();
         startLockTaskIfOwner();
+        // Someone woke a locked screen (power button or remote): keep it on for a while
+        if (displayOff && offByLockNow && SystemClock.elapsedRealtime() - displayOffAt > 3_000) {
+            wakeByTouch();
+        }
     }
 
     @Override
@@ -160,6 +199,7 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
         unregisterNetworkCallback();
+        if (current.get() == this) current = new WeakReference<>(null);
         if (webView != null) {
             root.removeView(webView);
             webView.destroy();
@@ -186,6 +226,11 @@ public class MainActivity extends Activity {
     /** Counts taps in the top-right corner without blocking touches to the web page. */
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (displayOff) {
+            // Any touch wakes a sleeping display; the touch itself isn't passed to the page
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) wakeByTouch();
+            return true;
+        }
         if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
             int corner = dp(100);
             View decor = getWindow().getDecorView();
@@ -389,6 +434,7 @@ public class MainActivity extends Activity {
             customView = view;
             customViewCallback = callback;
             root.addView(view, matchParent());
+            if (displayOff && blackout != null) blackout.bringToFront();
             hideSystemUi();
         }
 
@@ -481,6 +527,215 @@ public class MainActivity extends Activity {
                 @Override public void run() { loadPlayer(); }
             });
         }
+
+        // ---- screen power (new in the power bridge; the web player checks these exist first)
+
+        /** JSON describing what this device can do, e.g. {"bridgeVersion":1,"method":"lockNow",...}. */
+        @JavascriptInterface
+        public String getPowerCapabilities() {
+            try {
+                JSONObject o = new JSONObject();
+                o.put("bridgeVersion", 1);
+                o.put("displayControl", true);
+                o.put("method", lockNowManager() != null ? "lockNow" : "overlay");
+                o.put("schedule", true);
+                o.put("exactAlarms", PowerSchedule.canExactAlarm(MainActivity.this));
+                o.put("displayOn", !displayOff);
+                return o.toString();
+            } catch (Exception e) {
+                return "{}";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isDisplayOn() {
+            return !displayOff;
+        }
+
+        /** Turns the display off until the next scheduled change (touch still wakes it). */
+        @JavascriptInterface
+        public void setDisplayOff() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { setManualPower(false); }
+            });
+        }
+
+        /** Turns the display on until the next scheduled change. */
+        @JavascriptInterface
+        public void setDisplayOn() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { setManualPower(true); }
+            });
+        }
+
+        /** Saves the weekly schedule on the device. Returns {"ok":true} or {"ok":false,"error":"..."}. */
+        @JavascriptInterface
+        public String setPowerSchedule(String json) {
+            JSONObject result = new JSONObject();
+            try {
+                String clean = json == null ? "" : json.trim();
+                String saved = prefs.getString(PowerSchedule.PREF_SCHEDULE, "");
+                boolean clear = clean.isEmpty() || clean.equals("null");
+                if (!clear) PowerSchedule.parse(clean);
+                boolean changed = !(clear ? saved.isEmpty() : clean.equals(saved));
+                if (changed) {
+                    if (clear) prefs.edit().remove(PowerSchedule.PREF_SCHEDULE).apply();
+                    else prefs.edit().putString(PowerSchedule.PREF_SCHEDULE, clean).apply();
+                    PowerSchedule.armNext(MainActivity.this);
+                    // A new schedule replaces any earlier "on now" / "off now"
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            overrideUntil = 0;
+                            applyPowerState();
+                        }
+                    });
+                }
+                result.put("ok", true);
+            } catch (Exception e) {
+                try {
+                    result.put("ok", false);
+                    result.put("error", String.valueOf(e.getMessage()));
+                } catch (Exception ignored) { }
+            }
+            return result.toString();
+        }
+
+        /** The schedule saved on the device, or "" if none. */
+        @JavascriptInterface
+        public String getPowerSchedule() {
+            return prefs.getString(PowerSchedule.PREF_SCHEDULE, "");
+        }
+    }
+
+    // ------------------------------------------------------------------ screen power
+
+    /** Called by PowerAlarmReceiver at each scheduled change. */
+    void onPowerAlarm() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() { applyPowerState(); }
+        });
+    }
+
+    /** Puts the display in the state the schedule (or a manual override) asks for. Fail-safe: on. */
+    private void applyPowerState() {
+        boolean on;
+        try {
+            long now = System.currentTimeMillis();
+            if (overrideUntil > now) {
+                on = overrideOn;
+            } else {
+                overrideUntil = 0;
+                on = PowerSchedule.shouldBeOn(PowerSchedule.load(prefs), now);
+            }
+        } catch (Throwable t) {
+            on = true;
+        }
+        if (on) turnDisplayOn();
+        else turnDisplayOff();
+    }
+
+    /** "On now" / "off now": holds until the next scheduled change, or until changed again. */
+    private void setManualPower(boolean on) {
+        long now = System.currentTimeMillis();
+        long next = -1;
+        try {
+            PowerSchedule s = PowerSchedule.load(prefs);
+            if (s != null) next = s.nextChangeAfter(now);
+        } catch (Throwable ignored) { }
+        overrideOn = on;
+        overrideUntil = next > 0 ? next : Long.MAX_VALUE;
+        applyPowerState();
+    }
+
+    private void wakeByTouch() {
+        overrideOn = true;
+        overrideUntil = System.currentTimeMillis() + TOUCH_WAKE_MS;
+        turnDisplayOn();
+    }
+
+    /** Standby: lock the screen when the app is a device admin, otherwise a black, dimmed screen. */
+    private void turnDisplayOff() {
+        if (displayOff) return;
+        try {
+            displayOff = true;
+            offByLockNow = false;
+            displayOffAt = SystemClock.elapsedRealtime();
+            if (blackout == null) {
+                blackout = new View(this);
+                blackout.setBackgroundColor(Color.BLACK);
+            }
+            if (blackout.getParent() == null) root.addView(blackout, matchParent());
+            blackout.bringToFront();
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_OFF);
+            notifyWebPower(false);
+        } catch (Throwable t) {
+            turnDisplayOn();
+            return;
+        }
+        DevicePolicyManager dpm = lockNowManager();
+        if (dpm != null) {
+            try {
+                dpm.lockNow();
+                offByLockNow = true;
+            } catch (Throwable ignored) {
+                // Black overlay stays as the fallback
+            }
+        }
+    }
+
+    private void turnDisplayOn() {
+        if (!displayOff) return;
+        displayOff = false;
+        offByLockNow = false;
+        try {
+            if (blackout != null && blackout.getParent() != null) root.removeView(blackout);
+        } catch (Throwable ignored) { }
+        setWindowBrightness(WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE);
+        try {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } catch (Throwable ignored) { }
+        PowerSchedule.wakeScreen(this);
+        hideSystemUi();
+        notifyWebPower(true);
+    }
+
+    private void setWindowBrightness(float value) {
+        try {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.screenBrightness = value;
+            getWindow().setAttributes(lp);
+        } catch (Throwable ignored) { }
+    }
+
+    /** Lets the web page react, e.g. pause camera counting while the display is off. */
+    private void notifyWebPower(boolean on) {
+        if (webView == null) return;
+        try {
+            webView.evaluateJavascript("window.dispatchEvent(new CustomEvent('waveretailerpower',"
+                    + "{detail:{displayOn:" + on + "}}))", null);
+        } catch (Throwable ignored) { }
+    }
+
+    /** The device policy manager when the app may lock the screen, otherwise null. */
+    private DevicePolicyManager lockNowManager() {
+        try {
+            DevicePolicyManager dpm = (DevicePolicyManager) getSystemService(Context.DEVICE_POLICY_SERVICE);
+            ComponentName admin = new ComponentName(this, AdminReceiver.class);
+            return dpm != null && dpm.isAdminActive(admin) ? dpm : null;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Admin-menu test: display off for 30 seconds, then back on by itself. */
+    private void testDisplayOff() {
+        overrideOn = false;
+        overrideUntil = System.currentTimeMillis() + POWER_TEST_MS;
+        applyPowerState();
+        handler.postDelayed(new Runnable() {
+            @Override public void run() { applyPowerState(); }
+        }, POWER_TEST_MS + 500);
     }
 
     // ------------------------------------------------------------------ reliability
@@ -628,6 +883,7 @@ public class MainActivity extends Activity {
                 "Set as home app",
                 "Clear player cache and data",
                 "Open Android settings",
+                "Test screen off (30 seconds)",
         };
         showDialog(dialog()
                 .setTitle("Player " + appVersion() + "  ·  Device ID "
@@ -647,6 +903,7 @@ public class MainActivity extends Activity {
             case 6: openSystemScreen(Settings.ACTION_HOME_SETTINGS); break;
             case 7: clearData(); break;
             case 8: openSystemScreen(Settings.ACTION_SETTINGS); break;
+            case 9: handler.postDelayed(this::testDisplayOff, 500); break;
         }
     }
 
