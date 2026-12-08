@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- On-time screen power schedule. The app falls back to inexact alarms if these aren't granted. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
@@ -50,6 +53,11 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <!-- Fires at each scheduled display on/off time -->
+        <receiver
+            android:name=".PowerAlarmReceiver"
+            android:exported="false" />
 
         <!-- Optional full lockdown: adb shell dpm set-device-owner com.wavemedia.player/.AdminReceiver -->
         <receiver
