@@ -44,3 +44,8 @@ android {
         checkReleaseBuilds false
     }
 }
+
+dependencies {
+    // Reads USB (UVC) cameras directly, for screens whose Android hides them from apps
+    implementation 'com.herohan:UVCAndroid:1.0.13'
+}
