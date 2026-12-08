@@ -43,9 +43,18 @@ android {
         abortOnError false
         checkReleaseBuilds false
     }
+
+    packaging {
+        resources {
+            // The USB camera library's helper jar ships files the app doesn't need
+            excludes += ['META-INF/versions/**', 'META-INF/*.kotlin_module', 'module-info.class']
+        }
+    }
 }
 
 dependencies {
+    // Keeps the Kotlin helper libraries that AndroidX pulls in on one version (avoids "duplicate class" errors)
+    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')
     // Reads USB (UVC) cameras directly, for screens whose Android hides them from apps
     implementation 'com.herohan:UVCAndroid:1.0.13'
 }
