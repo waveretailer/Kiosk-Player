@@ -676,11 +676,45 @@ public class MainActivity extends Activity {
         DevicePolicyManager dpm = lockNowManager();
         if (dpm != null) {
             try {
+                // Otherwise the window's "turn screen on" flag can light the backlight straight back up
+                setTurnScreenOnFlag(false);
                 dpm.lockNow();
                 offByLockNow = true;
             } catch (Throwable ignored) {
                 // Black overlay stays as the fallback
+                setTurnScreenOnFlag(true);
             }
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void setTurnScreenOnFlag(boolean on) {
+        try {
+            if (Build.VERSION.SDK_INT >= 27) {
+                setTurnScreenOn(on);
+            } else if (on) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON);
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    /** One-time Android prompt that lets the app switch the backlight fully off (true black). */
+    private void requestFullScreenOff() {
+        if (lockNowManager() != null) {
+            Toast.makeText(this, "Already allowed: the screen goes fully black when off", Toast.LENGTH_LONG).show();
+            return;
+        }
+        leaveLockTask();
+        try {
+            Intent i = new Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN);
+            i.putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, new ComponentName(this, AdminReceiver.class));
+            i.putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                    "Lets Wave Player switch the screen fully off (no backlight glow) during scheduled off hours.");
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, "This screen doesn't support full screen off", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -688,6 +722,7 @@ public class MainActivity extends Activity {
         if (!displayOff) return;
         displayOff = false;
         offByLockNow = false;
+        setTurnScreenOnFlag(true);
         try {
             if (blackout != null && blackout.getParent() != null) root.removeView(blackout);
         } catch (Throwable ignored) { }
@@ -884,6 +919,7 @@ public class MainActivity extends Activity {
                 "Clear player cache and data",
                 "Open Android settings",
                 "Test screen off (30 seconds)",
+                "Allow full screen off (no glow)",
         };
         showDialog(dialog()
                 .setTitle("Player " + appVersion() + "  ·  Device ID "
@@ -904,6 +940,7 @@ public class MainActivity extends Activity {
             case 7: clearData(); break;
             case 8: openSystemScreen(Settings.ACTION_SETTINGS); break;
             case 9: handler.postDelayed(this::testDisplayOff, 500); break;
+            case 10: requestFullScreenOff(); break;
         }
     }
 
