@@ -68,6 +68,9 @@ public class MainActivity extends Activity {
 
     private static final String DEFAULT_URL = "https://waveretailer.com/player";
     private static final String DEFAULT_PIN = "1234";
+    // Always the newest Wave Remote support app (waveretailer/Wave-Desktop-Remote releases)
+    private static final String WAVE_REMOTE_APK_URL =
+            "https://github.com/waveretailer/Wave-Desktop-Remote/releases/latest/download/WaveRetailer-Remote.apk";
     private static final String JS_BRIDGE_NAME = "WaveRetailerPlayer";
     private static final String USER_AGENT_TAG = " WaveRetailerPlayer/";
 
@@ -984,6 +987,7 @@ public class MainActivity extends Activity {
                 "Open Android settings",
                 "Test screen off (30 seconds)",
                 "Allow full screen off (no glow)",
+                "Download Wave Remote app",
         };
         showDialog(dialog()
                 .setTitle("Player " + appVersion() + "  ·  Device ID "
@@ -1005,6 +1009,25 @@ public class MainActivity extends Activity {
             case 8: openSystemScreen(Settings.ACTION_SETTINGS); break;
             case 9: handler.postDelayed(this::testDisplayOff, 500); break;
             case 10: requestFullScreenOff(); break;
+            case 11: downloadWaveRemote(); break;
+        }
+    }
+
+    /** Opens the newest Wave Remote APK in the screen's browser, which downloads it for install. */
+    private void downloadWaveRemote() {
+        leaveLockTask();
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(WAVE_REMOTE_APK_URL));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            Toast.makeText(this, "Downloading Wave Remote. Open the file when it finishes to install.",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            // No browser on this screen: show the address so it can be typed on another device
+            showDialog(dialog()
+                    .setTitle("No web browser found")
+                    .setMessage("Download Wave Remote from:\n\n" + WAVE_REMOTE_APK_URL)
+                    .setPositiveButton("OK", null));
         }
     }
 
