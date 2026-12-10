@@ -69,8 +69,7 @@ public class MainActivity extends Activity {
     private static final String DEFAULT_URL = "https://waveretailer.com/player";
     private static final String DEFAULT_PIN = "1234";
     // Always the newest Wave Remote support app (waveretailer/Wave-Desktop-Remote releases)
-    private static final String WAVE_REMOTE_APK_URL =
-            "https://github.com/waveretailer/Wave-Desktop-Remote/releases/latest/download/WaveRetailer-Remote.apk";
+    private static final String WAVE_REMOTE_APK_URL = WaveRemoteInstaller.APK_URL;
     private static final String JS_BRIDGE_NAME = "WaveRetailerPlayer";
     private static final String USER_AGENT_TAG = " WaveRetailerPlayer/";
 
@@ -1013,8 +1012,80 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Opens the newest Wave Remote APK in the screen's browser, which downloads it for install. */
+    private AlertDialog waveRemoteProgress;
+
+    /** Downloads and installs Wave Remote inside the player, showing Android's exact answer. */
     private void downloadWaveRemote() {
+        final WaveRemoteInstaller installer = new WaveRemoteInstaller(this, new WaveRemoteInstaller.Ui() {
+            @Override public void progress(String message) {
+                if (waveRemoteProgress != null) waveRemoteProgress.setMessage(message);
+            }
+            @Override public void finished(String title, String message, boolean offerBrowser) {
+                onWaveRemoteInstallResult(title, message, false, offerBrowser);
+            }
+        });
+        if (!installer.canInstall()) {
+            showDialog(dialog()
+                    .setTitle("Allow the player to install apps")
+                    .setMessage("Android needs your OK once on this screen.\n\n"
+                            + "On the next screen switch on \"Allow from this source\", "
+                            + "then come back and tap \"Download Wave Remote app\" again.")
+                    .setPositiveButton("Open setting", (d, w) -> {
+                        leaveLockTask();
+                        installer.openInstallPermission();
+                    })
+                    .setNegativeButton("Cancel", null));
+            return;
+        }
+        waveRemoteProgress = WaveRemoteInstaller.progressDialog(this);
+        adminDialogOpen = true;
+        waveRemoteProgress.setOnDismissListener(di -> {
+            adminDialogOpen = false;
+            hideSystemUi();
+        });
+        waveRemoteProgress.show();
+        installer.start();
+    }
+
+    /** Called with the install outcome (from the installer or Android's result). */
+    void onWaveRemoteInstallResult(String title, String message, boolean success) {
+        onWaveRemoteInstallResult(title, message, success, !success);
+    }
+
+    private void onWaveRemoteInstallResult(String title, String message, boolean success, boolean offerBrowser) {
+        handler.post(() -> {
+            if (waveRemoteProgress != null) {
+                // Drop its listener so it can't mark the result dialog as closed
+                waveRemoteProgress.setOnDismissListener(null);
+                waveRemoteProgress.dismiss();
+                waveRemoteProgress = null;
+            }
+            String details = message + "\n\n" + Build.MANUFACTURER + " " + Build.MODEL
+                    + " · Android " + Build.VERSION.RELEASE + " · Player " + appVersion();
+            AlertDialog.Builder b = dialog().setTitle(title).setMessage(details)
+                    .setPositiveButton("OK", null);
+            if (success) {
+                b.setNeutralButton("Open Wave Remote", (d, w) -> openWaveRemote());
+            } else if (offerBrowser) {
+                b.setNeutralButton("Try with browser", (d, w) -> downloadWaveRemoteInBrowser());
+            }
+            showDialog(b);
+        });
+    }
+
+    private void openWaveRemote() {
+        Intent i = getPackageManager().getLaunchIntentForPackage(WaveRemoteInstaller.REMOTE_PACKAGE);
+        if (i == null) {
+            Toast.makeText(this, "Wave Remote isn't installed yet", Toast.LENGTH_LONG).show();
+            return;
+        }
+        leaveLockTask();
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
+    }
+
+    /** Old route: opens the newest Wave Remote APK in the screen's browser. */
+    private void downloadWaveRemoteInBrowser() {
         leaveLockTask();
         try {
             Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(WAVE_REMOTE_APK_URL));
