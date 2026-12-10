@@ -11,6 +11,8 @@
     <!-- On-time screen power schedule. The app falls back to inexact alarms if these aren't granted. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
+    <!-- Admin menu "Download Wave Remote app" installs the Wave Remote support app itself -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- The USB camera library asks for these, but the player never records sound or stores files -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" tools:node="remove" />
@@ -67,6 +69,11 @@
         <!-- Fires at each scheduled display on/off time -->
         <receiver
             android:name=".PowerAlarmReceiver"
+            android:exported="false" />
+
+        <!-- Android's answer to a Wave Remote install (success, or the exact reason it failed) -->
+        <receiver
+            android:name=".WaveRemoteInstallReceiver"
             android:exported="false" />
 
         <!-- Optional full lockdown: adb shell dpm set-device-owner com.wavemedia.player/.AdminReceiver -->
